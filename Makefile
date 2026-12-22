@@ -12,6 +12,8 @@
 #   make data FILE=path [OPTS='name=x ...']   bring a market data file in as a tape (docs/DATA.md)
 #   make test-data the ingest program's command line, run against the samples in examples/data/
 #   make all      test, then build the benchmarks and the REPL
+#   make stress   fuzzing, 32-thread contention and scaling benchmarks (stress/README.md); needs
+#                 clang and Google Benchmark, which nothing else here does. Linux
 #   make clean
 #
 # Every object is compiled with -MMD -MP, so editing a header rebuilds exactly
@@ -92,7 +94,7 @@ LIB_DBG := $(LIB_SRC:%.cpp=$(DOBJ)/%.o)
 LIB_REL := $(LIB_SRC:%.cpp=$(ROBJ)/%.o)
 
 TESTS   := test_containers test_spsc_ring test_engine fuzz_vs_reference test_alloc_audit test_determinism \
-           test_arena test_app test_data test_venue
+           test_arena test_app test_data test_venue test_venue_input test_venue_journal test_venue_risk test_venue_regress test_venue_crash test_arena_venue test_venue_throttle_restart
 BENCHES := bench_engine bench_ring bench_matching_latency
 
 TEST_BINS  := $(TESTS:%=$(DBG)/%$(EXE))
@@ -275,6 +277,10 @@ controls: $(REL)/controls$(EXE)
 # pausing silently (a pull or a commit changes the build info, which rebuilds suite_lab).
 announce = $(if $(ANNOUNCE),@echo "  $(1) $(2)")
 
+# The crash-window test needs the venue's test-only interruption point (venue/venue.hpp,
+# PX_TEST_HOOKS). Only this one object is built with it; no release build ever defines it.
+$(DOBJ)/tests/test_venue_crash.o: DEBUG_FLAGS += -DPX_TEST_HOOKS
+
 $(DOBJ)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXSTD) $(WARN) $(INCLUDES) $(DEBUG_FLAGS) $(DEPFLAGS) -c $< -o $@
@@ -303,6 +309,19 @@ $(REL)/netdemo$(EXE): $(ROBJ)/tools/netdemo.o $(LIB_REL)
 	$(CXX) $(RELEASE_FLAGS) $^ -o $@ $(LDLIBS)
 netdemo test-net: $(REL)/netdemo$(EXE)
 	./$<
+
+# The offline venue driver (tools/venuectl.cpp): the whole venue with a journal and no
+# socket, for the two-process restart demonstration (docs/VENUE.md). POSIX only.
+VENUECTL_BIN := $(REL)/venuectl$(EXE)
+.PHONY: venuectl test-venuectl
+$(VENUECTL_BIN): $(ROBJ)/tools/venuectl.o $(LIB_REL)
+	$(call announce,linking,$@)
+	$(CXX) $(RELEASE_FLAGS) $^ -o $@ $(LDLIBS)
+venuectl: $(VENUECTL_BIN)
+test-venuectl: $(VENUECTL_BIN)
+	sh tools/venuectl_demo.sh ./$<
+	sh tools/standby_demo.sh ./$<
+	sh tools/takeover_demo.sh ./$<
 
 $(ARENA_BINS): $(REL)/%$(EXE): $(ROBJ)/arena/%.o $(LIB_REL)
 	$(call announce,linking,$@)
@@ -912,3 +931,49 @@ clean:
 	rm -rf $(BUILD)
 
 -include $(wildcard $(DOBJ)/*/*.d $(ROBJ)/*/*.d $(DOBJ)/*/*/*.d $(ROBJ)/*/*/*.d $(LOBJ)/*/*.d)
+
+# ---- stress/ (stress/README.md) ---------------------------------------------
+# Not part of `make all` or `make test`: it needs clang's fuzzer runtime and Google Benchmark.
+# Every program is compiled in one line from source, so these are also the lines to copy.
+STRESS_CLANG   ?= clang++
+STRESS_THREADS ?= 32
+STRESS_SCALE   ?= 1
+FUZZ_SECONDS   ?= 60
+FUZZ_JOBS      ?= 2
+SCALE_FILTER   ?= .
+STRESS_OUT     := $(BUILD)/stress
+STRESS_FLAGS   := $(CXXSTD) $(WARN) $(INCLUDES) -g -O1 -DPX_DEBUG=1 $(STDLIB_CHECKS) -fno-omit-frame-pointer
+STRESS_DEPS    := $(LIB_SRC) $(wildcard include/px/*.hpp venue/*.hpp stress/*.hpp)
+ASAN_UBSAN     := -fsanitize=address,undefined -fno-sanitize-recover=all
+
+.PHONY: stress stress-asan stress-tsan fuzz bench-scale
+stress: stress-asan stress-tsan fuzz bench-scale
+
+$(STRESS_OUT)/threads-asan: stress/stress_threads.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(STRESS_FLAGS) $(ASAN_UBSAN) $< $(LIB_SRC) -o $@ -pthread
+$(STRESS_OUT)/threads-tsan: stress/stress_threads.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(STRESS_FLAGS) -fsanitize=thread $< $(LIB_SRC) -o $@ -pthread
+$(STRESS_OUT)/fuzz_venue: stress/fuzz_venue.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(STRESS_CLANG) $(STRESS_FLAGS) -fsanitize=fuzzer $(ASAN_UBSAN) $< $(LIB_SRC) -o $@
+$(STRESS_OUT)/bench_scale: stress/bench_scale.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXSTD) $(WARN) $(INCLUDES) $(RELEASE_FLAGS) $< $(LIB_SRC) -o $@ -lbenchmark -pthread
+
+stress-asan: $(STRESS_OUT)/threads-asan
+	UBSAN_OPTIONS=print_stacktrace=1 $< $(STRESS_THREADS) $(STRESS_SCALE)
+stress-tsan: $(STRESS_OUT)/threads-tsan
+	TSAN_OPTIONS=halt_on_error=1 $< $(STRESS_THREADS) $(STRESS_SCALE)
+# The corpus is kept between runs. An input that fails is written to $(STRESS_OUT)/crash-*;
+# run the program on that one file to replay it.
+fuzz: $(STRESS_OUT)/fuzz_venue
+	@mkdir -p $(STRESS_OUT)/corpus
+	cd $(STRESS_OUT) && UBSAN_OPTIONS=print_stacktrace=1 ./fuzz_venue -max_total_time=$(FUZZ_SECONDS) -max_len=4096 \
+	    -jobs=$(FUZZ_JOBS) -workers=$(FUZZ_JOBS) corpus > fuzz.txt 2>&1 || { tail -n 60 fuzz-*.log; exit 1; }
+	@tail -qn 1 $(STRESS_OUT)/fuzz-*.log
+bench-scale: $(STRESS_OUT)/bench_scale
+	$< --benchmark_filter='$(SCALE_FILTER)' --benchmark_counters_tabular=true \
+	    --benchmark_out=$(STRESS_OUT)/scale.json --benchmark_out_format=json
+	@! grep -B12 error_occurred $(STRESS_OUT)/scale.json # a row that ended in the wrong state

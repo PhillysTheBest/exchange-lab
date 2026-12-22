@@ -317,7 +317,8 @@ engine's rules:
 - **a pre-trade risk gate** with size and value limits, a price collar, a cap on open orders,
   a message throttle and a **kill switch** that pulls every order a member has resting;
 - **a journal and snapshots**, so a crashed engine is rebuilt to exactly the event stream it
-  would have produced, and **a hot standby** that follows the journal and can take over;
+  would have produced, and **a read-only standby** that follows the journal of a live writer
+  (`venuectl --follow`; no failover);
 - **a public market data feed** kept apart from each member's private reports, anonymous and
   order by order, numbered so a listener can detect a gap and recover from a snapshot;
 - **order amend**, keeping time priority only when an order is made smaller at the same price,
@@ -346,6 +347,8 @@ make calibrate TAPE=name      # then make compare CANDIDATES=a MARKET=name
 make replay TAPE=demo-2012-06-21 STRATEGY=maker
 make bench                    # the engine's benchmarks
 make test-net                 # the venue on the loopback address (Linux and macOS)
+make test-venuectl            # restart, standby and takeover demos with real processes (Linux, macOS; Windows in CI)
+build/release/exchange-lab    # then /watch venue, or /sweep --venue: the arena through the venue
 ```
 
 ## Scope
@@ -369,6 +372,7 @@ demonstration, which never leaves `127.0.0.1` and produces no evidence.
 | `arena/` | the simulated market, its strategies, the runner, the controls and the viewer |
 | `marketdata/` | your own data: the tape, the importers, calibration and replay |
 | `examples/` | a complete strategy of your own to copy, a frozen learned model, and made-up data files to import |
+| `stress/` | the fuzzer, the 32-thread contention test and the scaling benchmarks ([stress/README.md](stress/README.md)) |
 | `tests/`, `bench/`, `results/` | tests, benchmarks, and the committed evidence behind every number |
 | `docs/` | [`LEARN`](docs/LEARN.md), [`CODING-AGENT`](docs/CODING-AGENT.md), [`APP`](docs/APP.md), [`ARENA`](docs/ARENA.md), [`RESULTS`](docs/RESULTS.md), [`RUNNER`](docs/RUNNER.md), [`REPORT`](docs/REPORT.md), [`CONTROLS`](docs/CONTROLS.md), [`REPRODUCE`](docs/REPRODUCE.md), [`DATA`](docs/DATA.md), [`ENGINE`](docs/ENGINE.md), [`VENUE`](docs/VENUE.md), [`PLATFORMS`](docs/PLATFORMS.md) |
 

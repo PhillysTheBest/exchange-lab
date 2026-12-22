@@ -213,6 +213,15 @@ public:
         return s;
     }
     [[nodiscard]] std::uint64_t feed_seq() const noexcept { return feed_seq_; }
+    // Replay: external sinks off, internal numbering (feed seq, per-owner report
+    // seq, feed refs) and the resting-order snapshot advance exactly as live.
+    void set_mute(bool m) noexcept { mute_ = m; }
+    [[nodiscard]] bool muted() const noexcept { return mute_; }
+    // Next report number for an owner (observation point; 1 before any report).
+    [[nodiscard]] std::uint64_t next_report_seq(OwnerId owner) const {
+        const auto it = report_seq_.find(owner);
+        return (it == report_seq_.end() ? 0 : it->second) + 1;
+    }
 
 private:
     void executed(OrderId id, FeedType as, Price price, Qty qty, Qty leaves) {
@@ -236,7 +245,7 @@ private:
         m.instr = instr;
         m.type = t;
         m.side = side;
-        if (feed_) feed_(m);
+        if (feed_ && !mute_) feed_(m);
     }
     void send_report(OwnerId owner, ReportType t, OrderId id, Price price, Qty qty, Qty leaves, std::uint8_t reason) {
         Report r;
@@ -248,7 +257,7 @@ private:
         r.owner = owner;
         r.type = t;
         r.reason = reason;
-        if (report_) report_(r);
+        if (report_ && !mute_) report_(r);
     }
 
     FeedFn feed_;
@@ -261,6 +270,7 @@ private:
     std::uint64_t feed_seq_ = 0;
     OrderRequest cur_;
     bool alive_ = false;
+    bool mute_ = false;
     Qty leaves_ = 0;
 };
 

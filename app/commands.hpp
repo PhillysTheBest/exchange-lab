@@ -62,18 +62,24 @@ inline constexpr CommandInfo kCommands[] = {
      "Runs suite_lab --reproduce. It refuses before running if the conditions or a strategy\n"
      "changed since the run. The newest run by default.\n"
      "  /reproduce imbalance-standard"},
-    {"/watch", "[NAME,...] [seed=N] [still=NS] [script=PATH] [lineup=SPEC] [market=M]",
+    {"/watch", "[NAME,...] [seed=N] [still=NS] [script=PATH] [lineup=SPEC] [market=M] [venue] [venue-max-qty=N]",
      "watch a market trade live, full screen; q comes back here",
      "Runs arena_lab. Names are added to the default line-up; lineup= replaces it.\n"
      "still= draws one frame at that simulated instant; script= plays a file of orders as you;\n"
      "market= watches a market made by /calibrate.\n"
+     "venue sends every request through the venue (validation, sequencing, risk gate) before the\n"
+     "engine; venue-max-qty=N, venue-max-open=N and venue-max-msgs=N set its risk limits and imply\n"
+     "venue. With no limit the session is identical to one without it. /compare stays on the\n"
+     "engine alone, because its conditions are fixed. See docs/VENUE.md.\n"
      "  /watch\n"
      "  /watch imbalance seed=43\n"
      "  /watch still=60000000\n"
-     "  /watch script=tools/arena_script_demo.txt"},
+     "  /watch script=tools/arena_script_demo.txt\n"
+     "  /watch venue-max-qty=50"},
     {"/sweep", "[FLAGS...] [market=M]", "explore: run one market many times, changing one thing",
      "Runs sweep_lab with the flags as given; /sweep --help lists them. market= starts from\n"
-     "a market made by /calibrate. --param=NAME.KEY sweeps a setting of a strategy of your\n"
+     "a market made by /calibrate. --venue runs every session through the venue, with\n"
+     "--set=venue.max_order_qty=N and the other venue.* fields as its risk limits. --param=NAME.KEY sweeps a setting of a strategy of your\n"
      "own named in --strategies=, on the same seeds at every value.\n"
      "  /sweep --seeds=8 --values=1000,1000000\n"
      "  /sweep --null --seeds=8\n"
@@ -346,12 +352,16 @@ struct Plan {
 
     if (cmd == "/watch") {
         std::string extra, lineup, seed, still, script, market;
+        std::vector<std::string> venue_flags;
         for (const std::string& a : args) {
             if (starts_with(a, "seed=")) seed = a.substr(5);
             else if (starts_with(a, "still=")) still = a.substr(6);
             else if (starts_with(a, "script=")) script = a.substr(7);
             else if (starts_with(a, "lineup=")) lineup = a.substr(7);
             else if (starts_with(a, "market=")) market = a.substr(7);
+            else if (a == "venue") venue_flags.push_back("--venue");
+            else if (starts_with(a, "venue-max-qty=") || starts_with(a, "venue-max-open=") || starts_with(a, "venue-max-msgs="))
+                venue_flags.push_back("--" + a);
             else if (a.find('=') != std::string::npos) {
                 p.error = "unknown setting " + a + "; /help watch";
                 return p;
@@ -372,6 +382,7 @@ struct Plan {
         if (!still.empty()) p.run.push_back("--still=" + still);
         if (!script.empty()) p.run.push_back("--script=" + script);
         if (!market.empty()) p.run.push_back("--market=" + market);
+        for (const std::string& f : venue_flags) p.run.push_back(f);
         p.program = Program::Arena;
         return p;
     }

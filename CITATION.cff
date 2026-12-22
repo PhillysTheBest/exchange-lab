@@ -16,11 +16,11 @@ type: software
 authors:
   - given-names: Philbert
     family-names: Poku
-version: 1.0.0
-date-released: 2026-10-26
+version: 1.0.1
+date-released: 2026-12-22
 license: Apache-2.0
 repository-code: "https://github.com/PhillysTheBest/exchange-lab"
-url: "https://github.com/PhillysTheBest/exchange-lab/releases/tag/v1.0.0"
+url: "https://github.com/PhillysTheBest/exchange-lab/releases/tag/v1.0.1"
 keywords:
   - market microstructure
   - matching engine

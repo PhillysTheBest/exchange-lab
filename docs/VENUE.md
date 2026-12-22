@@ -13,14 +13,17 @@ checked by a test. It is not a production exchange, and it says where it falls s
   session messages
         |
         v
-  [ Sequencer ] -> [ RiskGate ] -> [ journal ] -> [ MatchingEngine ] -> [ Publisher ]
-   one order        sane orders     on disk,        unchanged:          |-> private reports
-   for everyone     only            before          process() only      '-> public feed
-                                    matching             |
-                                                         '-> standby follows the journal
+  [ validate ] -> [ Sequencer ] -> [ journal ] -> [ Transition ]
+   well formed      one order       on disk,       RiskGate -> MatchingEngine -> Publisher
+   only             for everyone    before                                      |-> private reports
+                    (preview)       anything                                    '-> public feed
+                                    is applied
+        a restart and a standby run the Transition on the journal's records, outputs muted
 ```
 
-`venue/venue.hpp` joins the stages in that order around one engine. Everything in `venue/` is
+`venue/venue.hpp` joins the stages in that order around one engine. The risk gate sits after the
+journal: a command the gate refuses is still a recorded command, so a restart gives the same
+refusals. Everything in `venue/` is
 header-only, allocates freely, does its file I/O off the engine's timed path, and uses the
 engine through `process()` alone. **The engine gained no API for any of it**, so no pinned
 hash or fingerprint moved.
@@ -89,14 +92,15 @@ recorded is not allowed to trade.
 - **Recovery is restore, then replay.** The test cuts a run at an arbitrary request, recovers
   from the snapshot and the journal, finishes the run and compares the hash of the whole event
   stream with a run that was never interrupted. They match.
-- **Hot standby.** A second engine follows the journal as it grows and is promoted simply by
-  being given requests. If a record goes missing, the standby stops rather than carry on with
-  a book that has quietly diverged; that case is a planted defect in the test.
+- **Read-only standby.** `venue/standby.hpp` follows a live writer's journal and applies each
+  committed record through the same ordered path recovery uses (`apply_committed`, which runs
+  `Transition::apply` with outputs muted). It is not a failover; see "The standby" below.
 
 Where it falls short of a real venue: the journal flushes through the C library and does not
 `fsync`, so it survives the process dying, not the machine losing power, and it is not
 replicated to another machine before an order is acknowledged. The risk gate's own memory
-(throttle counts, the kill list, the last trade price) is not restored after a restart.
+(throttle counts, the kill list, the last trade price) is rebuilt by replay, because replay
+runs the same `Transition::apply` as live traffic.
 
 ### Public feed and private reports, with gap recovery (`venue/feed.hpp`)
 
@@ -196,6 +200,139 @@ split in two, cancel on disconnect, and a reconnect that resumes where the sessi
 It exits 0 only if every step held, so `make test-net` is a test. It is not part of `make all`
 or anything that produces evidence. It uses POSIX sockets; on Windows it says so and exits 0.
 
+## Running it: modes, journal, retries, standby
+
+`tools/venuectl.cpp` is the venue with no socket: commands on stdin or from a file, one line
+each. Build it with `make venuectl`; the binary is `build/release/venuectl`.
+
+| Mode | Command | Writes the journal | Restart guarantee | Emits reports |
+|---|---|---|---|---|
+| In memory | `venuectl --memory` | no | none | yes |
+| Writer | `venuectl --journal J` | yes, holds an exclusive lock | process crash only | yes |
+| Standby | `venuectl --follow J` | never | none; it is a copy, not a writer | never |
+| Takeover | `venuectl --promote J` | yes, once it holds the lock | as the writer | yes, from the old writer's numbering |
+
+`make test-venuectl` runs three scripts and exits 0 only if every step held:
+`tools/venuectl_demo.sh` (restart, duplicate retry, damage, torn tail, storage faults, with real
+processes), `tools/standby_demo.sh` (the follower against a live writer, 21 checks) and
+`tools/takeover_demo.sh` (a standby becoming the writer, 12 checks).
+
+**Journal compatibility.** The journal is format v2 (`PXJRNL02`): a 24-byte header, then
+fixed 59-byte records, one per committed command, each checksummed, numbered from 1 with no
+gaps. The header carries a fingerprint of the session count and risk limits, so a journal opens
+only under the configuration it was written with. A v1 journal (`PXJRNL01`, the old
+`JournalWriter`) is not read by the writer or the standby; they report `BadFormat` and leave the
+file alone. Reading v1 is the explicit legacy class `JournalReader`, used by `DurableEngine`;
+nothing converts v1 to v2.
+
+**Retry semantics.** The sequencer numbers each session's messages, so a retry of a recorded
+command is `duplicate` and never trades twice. A journal write has three outcomes:
+
+- `storage-not-written`: nothing reached the file and no number was used. Retry the same message.
+- `storage-UNCERTAIN`: the write may have left a complete record, an incomplete suffix or
+  nothing. The venue halts. Reopen the journal (the writer repairs an incomplete suffix and
+  replays a complete record), read what it reports, then retry. Do not retry blindly.
+- applied: the command is recorded. That says nothing about business acceptance (a risk
+  refusal is a recorded command) and nothing about a response having reached the client.
+
+**The standby.** `venuectl --follow J` reads `J` without ever opening it for writing, taking the
+writer's lock, repairing or truncating it, or emitting a historical report. Commands: `poll`
+(read what is new and apply it) and `show`.
+
+- *Boundary read.* A record is returned only when all 59 bytes are in the file, its checksum
+  holds and its number is the next one. That is committed to the journal, not confirmed to the
+  client: the writer appends before it applies and replies, so a standby can hold a command the
+  writer never answered. Its state is journal-committed state, and `show` is not an
+  acknowledgement.
+- *Incomplete final record.* `poll` applies nothing from it, reports `waiting=1`, exits 0 and
+  leaves the bytes unchanged. When the rest arrives the next `poll` applies it.
+- *Corruption.* A bad checksum, number gap, wrong configuration or v1 header stops the standby
+  with that status. The status is sticky, the file is untouched and `venuectl` exits 2.
+- *Same decisions.* Applying records through `apply_committed` gives the same book, sequence
+  positions, throttle windows and last trade prices as the writer
+  (`test_standby_matches_writer`, and a clean-control comparison in `standby_demo.sh`).
+- *Takeover.* See the next section. The standby reads the file only, so it is as far behind as
+  the disk is, and a takeover is something you ask for, not something that happens by itself.
+
+### Takeover: a standby becomes the writer
+
+`venuectl --promote J` (in code, `promote(standby, engine, feed, report)` in `venue/venue.hpp`)
+does three things in order:
+
+1. The standby reads what the old writer has committed (a last `poll`). If the history is
+   damaged it stops here and takes nothing over.
+2. A new `Venue` opens the journal as the exclusive writer. **The lock is the fence.** If the old
+   writer still holds it, the takeover is refused with `NotOwner` (exit 2), the file is not
+   touched and the standby stays a standby. If the old writer is gone, an incomplete final
+   record is cut off before anything is appended, exactly as on a restart (`RepairedTail`).
+3. The new venue replays the whole journal into a fresh engine with every output muted, so report
+   and feed numbers carry on where the old writer's committed history ends, and
+   `Takeover::standby_in_seq` says what the standby had applied just before.
+
+What it gives you: the new writer's book, sequence positions, risk memory and numbering equal
+those of a venue that never stopped (`tools/takeover_demo.sh` compares them with a clean
+control). A command the old writer journaled but never answered exists and is applied once; a
+client that retries it gets `duplicate`.
+
+What it does not give you:
+
+- **No automatic failover.** Nothing detects that the writer died, picks a successor or points
+  clients at it. A person or a supervisor runs the takeover.
+- **No replication.** The journal is one local file. A takeover on another machine needs the
+  file to be there, and nothing here copies it.
+- **A replay as the cost.** The standby's own engine is not reused; the new writer replays the
+  journal, which takes as long as a restart (about 0.2 s for 200,000 commands on the machine in
+  `docs/ENGINE.md`; a measurement, not a promise).
+- **The lock is only as good as the file system.** It is an operating-system lock on a local
+  file (`flock`; `LockFileEx` on Windows). On a network file system its behaviour is the file
+  system's, so do not rely on it there.
+
+**Platform boundary.** The venue is header-only and builds with the rest of the project on Linux,
+macOS and Windows (MSYS2). The single-writer lock is `flock` on Linux and macOS and `LockFileEx`
+on Windows, on one byte far beyond the end of the file so a standby can still read the data.
+`venuectl` uses no POSIX call. What differs by platform:
+
+| Piece | Linux | macOS | Windows |
+|---|---|---|---|
+| Journal, venue, standby, takeover (library) | tested every push | tested every push | written, compiled by CI; run by `test_venue*` |
+| `venuectl` and the three demo scripts (`make test-venuectl`) | tested every push | tested every push | tested every push, through MSYS2's shell |
+| `test_venue_crash`, `test_venue_throttle_restart` (real processes, signals, pipes) | run | run | print SKIP |
+| `make test-net` (loopback sockets) | run | run | prints that it needs POSIX and exits 0 |
+
+On Windows the kill-inside-the-crash-window and throttle-across-a-restart tests do not run, so
+those two results are Linux and macOS results. Nothing here claims power-loss durability on any
+platform.
+
+## The arena through the venue (venue mode)
+
+By default a simulated session hands each strategy request straight to `MatchingEngine::process()`,
+the fast path every published number was made on. **Venue mode** sends each request as a
+`Command` from that strategy's session through `Venue::submit()`, the same client submission
+call the driver and the loopback demo use: validation, per-session sequencing (one client
+sequence per strategy, from 1), the risk gate, then the shared transition and the engine. A
+request the gate refuses never reaches the engine; the strategy sees a `Rejected` event whose
+reason is `kRiskReasonBase` plus the `RiskReject`, and the session counts it in
+`venue_risk_rejects`. The operator commands stay trusted and the simulated clock is untouched.
+There is no journal in a simulation, so it has no restart guarantee, and replaying a journal
+would not restore the scheduler or a strategy's random numbers.
+
+Where you can turn it on:
+
+| Where | How |
+|---|---|
+| The app, watching a market | `/watch venue`, `/watch venue-max-qty=50` (also `venue-max-open=N`, `venue-max-msgs=N`; any limit implies `venue`) |
+| The app, exploring | `/sweep --venue`, with `--set=venue.max_order_qty=N` and the other `venue.*` fields as limits |
+| The programs | `arena_lab --venue [--venue-max-qty=N ...]`, `sweep_lab --venue` |
+| Code | `SessionConfig::venue_mode = true`, `venue_limits`, `venue_log_cap` in `arena/session.hpp` |
+
+With no limit set, a venue-backed session has the same hash as the engine-only one on the same
+seed (`tests/test_arena_venue.cpp` checks it on 30,000 requests). With a limit it is a different
+market on purpose: the same strategies, a venue that refuses some of what they send.
+
+`/compare` and `/reproduce` do not offer it. A suite fixes the session's settings so that two
+runs are comparable (`docs/RUNNER.md`), and a suite file may not set `session.*`; a venue with
+limits is a condition of the market, so a run on it would not be comparable with the others.
+
 ## What the tests check
 
 `tests/test_venue.cpp` runs in `make test`. It covers the journal's round trip and its torn
@@ -209,7 +346,8 @@ wire format byte by byte; amend and auctions through the whole venue, including 
 
 - **The engine's rules hold.** It stays single-threaded, allocates nothing after
   construction, and is called only through `process()`.
-- **The arena is untouched.** Sessions, suites and every published result are produced exactly
-  as before, and nothing in `arena/` calls the venue.
+- **The arena is unchanged unless you ask.** Sessions, suites and every published result are
+  produced exactly as before. `arena/session.hpp` can send its requests through the venue, but
+  only when asked (next section); the default, `/compare` and every pinned hash never do.
 - **One socket, on the loopback address, in one demonstration.** Every program that produces
   evidence still runs in one process with no network.

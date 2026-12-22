@@ -62,6 +62,7 @@ enum class RejectReason : std::uint8_t {
     BookFull,         // a GTC order could not be guaranteed a resting slot
     UnknownOrder,     // cancel of an id that is not live (or not yours)
     WrongPhase,       // an IOC or market order during an auction, or an auction request out of turn
+    InvalidType,      // a request type, side, order type or time in force the engine does not know: nothing changes
 };
 
 enum class CancelReason : std::uint8_t { None = 0, User, IocRemainder, SelfTrade };

@@ -3,6 +3,7 @@
 #include "px/matching_engine.hpp"
 #include "test_harness.hpp"
 
+#include <limits>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -238,6 +239,33 @@ void test_instrument_isolation() {
     PX_CHECK(c.size() == 1 && is_cancel(c[0], 2, CancelReason::User, 10) && c[0].instr == 1);
 }
 
+// Found by stress/fuzz_venue.cpp: a byte no enum has, straight into the engine.
+void test_unknown_enum_bytes_refused() {
+    Harness h;
+    h.run(limit_order(1, 0, 1, Side::Sell, 10 * kTick, 5));
+    for (int field = 0; field < 3; ++field) {
+        OrderRequest r = limit_order(2, 0, 2, Side::Buy, 10 * kTick, 5);
+        if (field == 0) r.side = static_cast<Side>(2);
+        if (field == 1) r.ord = static_cast<OrdType>(2);
+        if (field == 2) r.tif = static_cast<Tif>(255);
+        const auto e = h.run(r);
+        PX_CHECK(e.size() == 1 && e[0].type == EventType::Rejected &&
+                 e[0].reason == static_cast<std::uint8_t>(RejectReason::InvalidType));
+        PX_CHECK(h.eng->resting_orders() == 1 && h.eng->check_invariants());
+    }
+}
+
+// Found by stress/fuzz_venue.cpp: a market order's price is never checked, so nothing may
+// compute with it. The sanitizer build is what fails here if something does.
+void test_market_order_price_is_never_read() {
+    Harness h;
+    h.run(limit_order(1, 0, 1, Side::Buy, 10 * kTick, 5));
+    OrderRequest r = market_order(2, 0, 2, Side::Sell, 5);
+    r.price = std::numeric_limits<Price>::min();
+    const auto e = h.run(r);
+    PX_CHECK(e.size() == 2 && e[1].type == EventType::Trade && e[1].price == 10 * kTick && e[1].qty == 5);
+}
+
 void test_deep_book_ordering() {
     Harness h;
     // Insert bids in scrambled price order; they must come out best-first.
@@ -270,6 +298,8 @@ int main() {
     test_book_full();
     test_self_trade_prevention();
     test_instrument_isolation();
+    test_unknown_enum_bytes_refused();
+    test_market_order_price_is_never_read();
     test_deep_book_ordering();
     PX_TEST_REPORT_AND_RETURN();
 }

@@ -60,6 +60,8 @@ struct ViewOptions {
     std::string strategies;                     // empty = the registry's default line-up
     std::string script;                   // a file of orders to play, as a participant
     std::string market;                   // --market: a calibrated market's name, or empty
+    bool venue = false;                   // --venue: every request goes through the venue (arena/session.hpp)
+    long long venue_max_qty = 0, venue_max_open = 0, venue_max_msgs = 0; // its risk limits; 0 = none
 };
 
 std::string fmt_price(Price p) {
@@ -389,7 +391,13 @@ int main(int argc, char** argv) {
                         "                       simulated time; see tools/arena_script_demo.txt\n"
                         "  --still=NS           render one frame at that simulated instant and exit\n"
                         "  --market=NAME        a market calibrated from a tape (markets/NAME.cfg;\n"
-                        "                       docs/DATA.md). arena_lab only\n\n"
+                        "                       docs/DATA.md). arena_lab only\n"
+                        "  --venue              send every request through the venue (validation, sequencing,\n"
+                        "                       risk gate) before the engine; see docs/VENUE.md. With no limit\n"
+                        "                       set the session has the same hash as without it\n"
+                        "  --venue-max-qty=N, --venue-max-open=N, --venue-max-msgs=N\n"
+                        "                       risk limits for --venue: largest order, most resting orders per\n"
+                        "                       owner, most messages per owner per 1000 venue messages\n\n"
                         "keys: space pause, + - speed, 1-9 focus, q quit\n"
                         "      f re-reads the --script file from disk and restarts the session,\n"
                         "      so you can edit your orders in another window and watch again\n\n"
@@ -415,7 +423,14 @@ int main(int argc, char** argv) {
             opt.market = std::string(a.substr(9));
             continue;
         }
+        if (a == "--venue") {
+            opt.venue = true;
+            continue;
+        }
         long long v = 0;
+        if (num("--venue-max-qty=", v)) { opt.venue = true; opt.venue_max_qty = v; continue; }
+        if (num("--venue-max-open=", v)) { opt.venue = true; opt.venue_max_open = v; continue; }
+        if (num("--venue-max-msgs=", v)) { opt.venue = true; opt.venue_max_msgs = v; continue; }
         if (num("--seed=", v)) {
             opt.seed = static_cast<std::uint64_t>(v);
         } else if (num("--requests=", v)) {
@@ -435,6 +450,12 @@ int main(int argc, char** argv) {
     SessionConfig sc;
     sc.seed = opt.seed;
     sc.max_requests = opt.requests;
+    if (opt.venue) {
+        sc.venue_mode = true;
+        if (opt.venue_max_qty > 0) sc.venue_limits.max_order_qty = static_cast<Qty>(opt.venue_max_qty);
+        if (opt.venue_max_open > 0) sc.venue_limits.max_open_orders = static_cast<std::uint32_t>(opt.venue_max_open);
+        if (opt.venue_max_msgs > 0) sc.venue_limits.max_messages = static_cast<std::uint32_t>(opt.venue_max_msgs);
+    }
     RosterConfig rc;
     if (!opt.market.empty()) {
 #if defined(PX_ARENA_USER_STRATEGIES)

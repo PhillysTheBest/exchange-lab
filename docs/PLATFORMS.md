@@ -158,7 +158,11 @@ two; the third happens there too.
 
 `make test-net` builds and runs `tools/netdemo.cpp`, the venue behind TCP on `127.0.0.1`
 ([`VENUE.md`](VENUE.md)). It uses POSIX sockets, so it runs on Linux and macOS. On Windows it
-prints a notice and exits 0. It is not part of `make all` or the canonical record.
+prints a notice and exits 0. The journal's single-writer lock is `flock` on Linux and macOS and
+`LockFileEx` on Windows; `venuectl` and its three demo scripts (`make test-venuectl`) run on all
+three in CI, through MSYS2's shell on Windows
+([`VENUE.md`](VENUE.md), "Platform boundary"). The crash and throttle-restart tests use
+processes, signals and pipes and print SKIP on Windows. It is not part of `make all` or the canonical record.
 
 ## Not done, and why
 

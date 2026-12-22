@@ -432,7 +432,7 @@ std::vector<std::string> complete(const std::string& line, std::size_t& start) {
         }
         return keep_prefixed(options, word);
     }
-    if (cmd == "/sweep") return keep_prefixed({"market="}, word);
+    if (cmd == "/sweep") return keep_prefixed({"market=", "--venue"}, word);
     if (cmd == "/compare" || cmd == "/watch") {
         const std::size_t comma = word.rfind(',');
         if (comma != std::string::npos) {
@@ -441,7 +441,7 @@ std::vector<std::string> complete(const std::string& line, std::size_t& start) {
         }
         std::vector<std::string> options = strategy_names();
         if (cmd == "/compare") options.insert(options.end(), {"smoke", "holdout", "wide", "busy", "all", "sensitivity", "market=", "suite="});
-        else options.insert(options.end(), {"seed=", "still=", "script=", "lineup=", "market="});
+        else options.insert(options.end(), {"seed=", "still=", "script=", "lineup=", "market=", "venue", "venue-max-qty="});
         return keep_prefixed(options, word);
     }
     if (cmd == "/data") {

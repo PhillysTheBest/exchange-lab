@@ -41,14 +41,14 @@ InstrumentId MatchingEngine::add_instrument(std::string_view symbol, Price tick_
 }
 
 void MatchingEngine::process(const OrderRequest& req, EventSink sink) noexcept {
-    if (req.type == ReqType::New) {
-        process_new(req, sink);
-    } else if (req.type == ReqType::Cancel) {
-        process_cancel(req, sink);
-    } else if (req.type == ReqType::Amend) {
-        process_amend(req, sink);
-    } else {
-        process_auction(req, sink);
+    // Every type is named. An unknown value is refused, never taken for an auction request.
+    switch (req.type) {
+    case ReqType::New: process_new(req, sink); break;
+    case ReqType::Cancel: process_cancel(req, sink); break;
+    case ReqType::Amend: process_amend(req, sink); break;
+    case ReqType::OpenAuction:
+    case ReqType::Uncross: process_auction(req, sink); break;
+    default: reject(req, RejectReason::InvalidType, sink); break;
     }
 }
 
@@ -68,6 +68,9 @@ void MatchingEngine::reject(const OrderRequest& req, RejectReason why, EventSink
 
 void MatchingEngine::process_new(const OrderRequest& req, EventSink sink) noexcept {
     // ---- validation: every reject happens here, before any state changes ----
+    // An unknown side would pick a book here and disagree with it later, so it is refused like an unknown type.
+    if (req.side > Side::Sell || req.ord > OrdType::Market || req.tif > Tif::IOC)
+        return reject(req, RejectReason::InvalidType, sink);
     if (req.instr >= books_.size()) return reject(req, RejectReason::UnknownInstrument, sink);
     Book& book = books_[req.instr];
     if (req.qty == 0) return reject(req, RejectReason::InvalidQty, sink);
@@ -86,11 +89,10 @@ void MatchingEngine::process_new(const OrderRequest& req, EventSink sink) noexce
     // Matching only ever touches the OPPOSITE side and only ever frees slots, so
     // this own-side lookup and these capacity checks stay valid through the sweep.
     SortedLevels& own = book.side(req.side);
-    const std::int64_t own_key = SortedLevels::key_of(req.side, req.price);
     SortedLevels::Position own_pos{0, false};
-    if (may_rest) {
+    if (may_rest) { // only a resting order has a level: a market order's price is unchecked and never read
         if (orders_.full()) return reject(req, RejectReason::BookFull, sink);
-        own_pos = own.locate(own_key);
+        own_pos = own.locate(SortedLevels::key_of(req.side, req.price));
         if (!own_pos.found && (levels_.full() || own.full())) return reject(req, RejectReason::BookFull, sink);
     }
 
@@ -111,7 +113,6 @@ void MatchingEngine::process_new(const OrderRequest& req, EventSink sink) noexce
 void MatchingEngine::match_and_rest(const OrderRequest& req, Book& book, bool is_market, bool may_rest,
                                     SortedLevels::Position own_pos, EventSink sink) noexcept {
     SortedLevels& own = book.side(req.side);
-    const std::int64_t own_key = SortedLevels::key_of(req.side, req.price);
 
     // ---- match against the opposite side, best level first, FIFO within it ----
     Qty leaves = req.qty;
@@ -198,7 +199,7 @@ void MatchingEngine::match_and_rest(const OrderRequest& req, Book& book, bool is
         fresh.price = req.price;
         fresh.instr = req.instr;
         fresh.side = req.side;
-        own.insert_at(own_pos.index, own_key, ls);
+        own.insert_at(own_pos.index, SortedLevels::key_of(req.side, req.price), ls);
     }
 
     const Slot os = orders_.acquire();

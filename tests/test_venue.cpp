@@ -862,20 +862,78 @@ void test_auction_through_the_venue() {
     PX_CHECK(d3.follow(reader, hash_into(again)) == static_cast<long>(d.in_seq()));
     PX_CHECK(again.value() == all.value() && same_books(*engine, *replayed));
 
-    // A session may not run the auction: the risk gate refuses it before the journal.
+    // A session may not run the auction: validation refuses it before sequencing and the journal,
+    // so the same client number is still free afterwards (deliberate change from the risk-gate refusal).
     MatchingEngine e2;
     const InstrumentId x = e2.add_instrument("X", 100);
     Venue v(e2, 1, RiskLimits{}, "", nullptr, nullptr);
-    PX_CHECK(v.submit(0, 1, open_auction(x)).risk == RiskReject::VenueOnly);
+    {
+        const SubmitResult sr = v.submit(0, 1, open_auction(x));
+        PX_CHECK(sr.status == Status::Invalid && sr.validity == Validity::BadType && v.sequencer().expected(0) == 1);
+    }
     v.open_auction(x);
     PX_CHECK(e2.in_auction(x) && v.durable().in_seq() == 1);
-    PX_CHECK(v.submit(0, 2, uncross(x)).risk == RiskReject::VenueOnly && e2.in_auction(x));
+    PX_CHECK(v.submit(0, 1, uncross(x)).status == Status::Invalid && e2.in_auction(x) && v.sequencer().expected(0) == 1);
     std::printf("auction   %llu auctions, %llu trades at their uncross prices, %llu checks found a book crossed while collecting\n",
                 static_cast<unsigned long long>(auctions), static_cast<unsigned long long>(ctx.uncross_trades),
                 static_cast<unsigned long long>(ctx.crossed_while_collecting));
 }
 
 } // namespace
+
+// Storage failure through the whole venue: a definite no-write consumes nothing and the same
+// client number retries once; an uncertain write halts the venue until a reopen reads the journal.
+void test_storage_failures() {
+    const std::string path = "venue_fault_test.jrnl";
+    std::remove(path.c_str());
+    auto fresh = [&](MatchingEngine& e) { return e.add_instrument("X", 100); };
+    {
+        MatchingEngine e;
+        const InstrumentId x = fresh(e);
+        Venue v(e, 1, RiskLimits{}, path, nullptr, nullptr);
+        PX_CHECK(v.ok());
+        PX_CHECK(v.submit(0, 1, limit_order(1, x, 1, Side::Sell, 10000, 5)).status == Status::Applied);
+        JournalV2::FaultPlan fp;
+        fp.fail_write_at = 1; // the next append (counted from 0 on this handle) writes nothing
+        v.set_fault_plan(fp);
+        const SubmitResult bad = v.submit(0, 2, limit_order(2, x, 2, Side::Buy, 10000, 3));
+        PX_CHECK(bad.status == Status::StorageNotWritten);
+        PX_CHECK(v.sequencer().expected(0) == 2 && v.sequencer().in_seq() == 1 && e.resting_orders() == 1);
+        PX_CHECK(!v.halted());
+        const SubmitResult retry = v.submit(0, 2, limit_order(2, x, 2, Side::Buy, 10000, 3)); // same number
+        PX_CHECK(retry.status == Status::Applied && retry.in_seq == 2 && e.resting_orders() == 1);
+        PX_CHECK(v.submit(0, 2, limit_order(2, x, 2, Side::Buy, 10000, 3)).status == Status::Duplicate); // executes once
+        PX_CHECK(e.level(x, Side::Sell, 0).qty == 2);
+    }
+    { // a flush that fails after a whole record was written: halt, then the reopen finds it exactly once
+        MatchingEngine e;
+        const InstrumentId x = fresh(e);
+        Venue v(e, 1, RiskLimits{}, path, nullptr, nullptr);
+        PX_CHECK(v.ok() && v.replayed() == 2 && e.level(x, Side::Sell, 0).qty == 2);
+        JournalV2::FaultPlan fp;
+        fp.flush_fail_at = 0;
+        v.set_fault_plan(fp);
+        PX_CHECK(v.submit(0, 3, limit_order(3, x, 2, Side::Buy, 10000, 1)).status == Status::StorageUncertain);
+        PX_CHECK(v.halted() && e.level(x, Side::Sell, 0).qty == 2); // not applied in this process
+        PX_CHECK(v.submit(0, 4, limit_order(4, x, 2, Side::Buy, 10000, 1)).status == Status::Halted);
+    }
+    {
+        MatchingEngine e;
+        const InstrumentId x = fresh(e);
+        Venue v(e, 1, RiskLimits{}, path, nullptr, nullptr);
+        PX_CHECK(v.ok() && v.replayed() == 3 && e.level(x, Side::Sell, 0).qty == 1); // the complete record applies once
+        PX_CHECK(v.submit(0, 3, limit_order(3, x, 2, Side::Buy, 10000, 1)).status == Status::Duplicate);
+        PX_CHECK(e.level(x, Side::Sell, 0).qty == 1);
+    }
+    { // a requested journal that cannot open is an error, not a memory venue
+        MatchingEngine e;
+        fresh(e);
+        Venue v(e, 1, RiskLimits{}, "no_such_dir_xyz/j.jrnl", nullptr, nullptr);
+        PX_CHECK(!v.ok());
+        PX_CHECK(v.submit(0, 1, limit_order(1, 0, 1, Side::Buy, 10000, 1)).status == Status::Halted);
+    }
+    std::remove(path.c_str());
+}
 
 int main() {
     test_journal_round_trip_and_torn_tail();
@@ -890,5 +948,6 @@ int main() {
     test_wire();
     test_amend_through_the_venue();
     test_auction_through_the_venue();
+    test_storage_failures();
     PX_TEST_REPORT_AND_RETURN();
 }

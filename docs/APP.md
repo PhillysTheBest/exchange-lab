@@ -45,7 +45,7 @@ need the session code compiled twice anyway.
 | `/runs` | the run directories in `runs/`, newest first: complete or not, suite, block, candidates | reads `runs/` |
 | `/report [RUN]` | a run's report; the newest complete run by default | reads `report.txt`, or `families.txt` |
 | `/reproduce [RUN]` | re-runs a run and compares every file | `suite_lab --reproduce` |
-| `/watch [NAME,...] [seed=N] [still=NS] [script=PATH] [lineup=SPEC] [market=M]` | the live viewer, full screen, back to the prompt on `q` | `arena_lab` |
+| `/watch [NAME,...] [seed=N] [still=NS] [script=PATH] [lineup=SPEC] [market=M] [venue] [venue-max-qty=N]` | the live viewer, full screen, back to the prompt on `q` | `arena_lab` |
 | `/sweep [FLAGS] [market=M]` | free exploration: change one thing, many seeds | `sweep_lab`, flags passed through |
 | `/data [add FILE \| show NAME \| remove NAME]` | imports a data file you have into `data/NAME.tape`, lists the tapes, or shows one | `ingest` |
 | `/calibrate NAME [holdback=PCT]` | runs the known-answer control, sets the market to resemble the tape, says what else fits, runs the health gate, prints what was not fitted, writes `markets/NAME.cfg` | `calibrate` |

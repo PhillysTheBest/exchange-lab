@@ -24,6 +24,7 @@
 #include "venue/wire.hpp"
 
 #include <cstdio>
+#include <string>
 
 #ifdef _WIN32
 int main() {
@@ -59,6 +60,8 @@ struct Conn {
 };
 
 struct Server {
+    std::string journal; // empty: an in-memory venue (no restart guarantee)
+    bool venue_ok = true;
     int listen_fd = -1;
     std::uint16_t port = 0;
     std::atomic<bool> stop{false};
@@ -84,8 +87,13 @@ struct Server {
         engine.add_instrument("DEMO", 100);
         std::vector<Conn> conns;
         std::map<OwnerId, std::vector<std::uint8_t>> outbox; // reports waiting for each owner
-        Venue venue(engine, 4, RiskLimits{}, "", nullptr, [&outbox](const Report& r) { frame_report(outbox[r.owner], r); });
+        Venue venue(engine, 4, RiskLimits{}, journal, nullptr, [&outbox](const Report& r) { frame_report(outbox[r.owner], r); });
 
+        if (!venue.ok()) { // a journal that was asked for and cannot be used: never fall back to memory
+            venue_ok = false;
+            stop.store(true);
+            return;
+        }
         const auto flush = [&] {
             for (Conn& c : conns) {
                 if (!c.logged_on) continue;
@@ -198,9 +206,34 @@ bool expect_report(Client& c, ReportType type, OrderId id, Qty qty, Qty leaves) 
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN); // a write to a client that has gone is an error to handle, not a signal
     Server server;
+    // --journal PATH: write the venue's journal there. The script is fixed, so PATH must not exist yet;
+    // to restart from a journal use tools/venuectl (docs: venue restart demo).
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--journal" && i + 1 < argc) server.journal = argv[++i];
+        else {
+            std::printf("usage: netdemo [--journal PATH]\n");
+            return 2;
+        }
+    }
+    std::FILE* ex = server.journal.empty() ? nullptr : std::fopen(server.journal.c_str(), "rb");
+    if (ex != nullptr) {
+        std::fclose(ex);
+        std::printf("netdemo: %s already exists; the demo plays a fixed script and needs a new journal (restart: venuectl)\n",
+                    server.journal.c_str());
+        return 2;
+    }
+    if (!server.journal.empty()) { // fail before the script starts if the path cannot be written
+        std::FILE* t = std::fopen(server.journal.c_str(), "ab");
+        if (t == nullptr) {
+            std::printf("netdemo: cannot open journal %s; no in-memory fallback\n", server.journal.c_str());
+            return 2;
+        }
+        std::fclose(t);
+    }
     if (!server.open()) {
         std::printf("netdemo: could not listen on 127.0.0.1\n");
         return 1;
@@ -278,6 +311,11 @@ int main() {
     bob.hang_up();
     server.stop.store(true);
     st.join();
+    if (!server.venue_ok) {
+        std::printf("netdemo: journal %s could not be opened; no in-memory fallback\n", server.journal.c_str());
+        return 2;
+    }
+    if (!server.journal.empty()) std::printf("netdemo: journal written to %s\n", server.journal.c_str());
     std::printf("netdemo: %s\n", g_failed == 0 ? "every step held" : "a step FAILED");
     return g_failed == 0 ? 0 : 1;
 }

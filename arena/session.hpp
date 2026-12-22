@@ -44,6 +44,7 @@
 #include "arena/fair_value.hpp"
 #include "px/matching_engine.hpp"
 #include "px/messages.hpp"
+#include "venue/venue.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -77,6 +78,21 @@ struct SessionConfig {
     std::int64_t fee_per_qty = 0;
 
     std::size_t tape_capacity = 512; // recent prints kept for the renderer
+
+    // VENUE-BACKED MODE (off by default). false: every request goes straight to
+    // MatchingEngine::process(), the fast path all committed evidence was made on.
+    // true: every request is a venue::Command from the strategy's session and goes
+    // through Venue::submit(), the same client submission API the venue driver
+    // uses: validation, sequencing (one client sequence per strategy, from 1), the
+    // risk gate with `venue_limits`, then the shared transition. A request the gate
+    // refuses never reaches the engine; the strategy sees it as a Rejected event
+    // with reason kRiskReasonBase + the venue::RiskReject. No journal is opened
+    // here, so there is no restart guarantee for a simulation (see Session below).
+    // venue_log_cap > 0 keeps the first N submitted commands for comparison with a
+    // driver.
+    bool venue_mode = false;
+    venue::RiskLimits venue_limits{};
+    std::size_t venue_log_cap = 0;
 };
 
 // One print, for the TAPE window and for anything that wants recent history.
@@ -97,6 +113,11 @@ struct SessionStats {
     std::uint64_t rejects = 0;
     std::uint64_t self_trade_cancels = 0;
     std::uint64_t book_full_rejects = 0;
+    // Venue-backed mode only (all 0 otherwise): requests the risk gate refused, by
+    // venue::RiskReject (index 0 unused), and requests the venue refused before
+    // the gate (validation, sequencing, halted: not expected from a strategy).
+    std::uint64_t venue_risk_rejects[10] = {};
+    std::uint64_t venue_refused = 0;
     std::uint64_t action_drops = 0;   // batches that wanted more than ActionBatch::kMax
     std::uint64_t sink_growths = 0;   // times the event buffer had to grow
     std::uint64_t fair_steps = 0;
@@ -233,10 +254,14 @@ public:
         ec.max_levels = 1u << 11;
         ec.levels_per_side = 512;
         ec.max_instruments = 1;
+        venue_.reset(); // it holds a reference into the engine being replaced
         engine_ = std::make_unique<MatchingEngine>(ec);
         instr_ = engine_->add_instrument("ARENA", cfg_.tick);
 
         roster_ = std::move(roster);
+        venue_.reset(); // before anything it points at is replaced
+        venue_log_.clear();
+        client_seq_.assign(roster_.size(), 0);
 
         FairValueConfig fv;
         fv.start = cfg_.start_price;
@@ -267,6 +292,8 @@ public:
             p.signal_known = p.informed ? cfg_.start_price : 0;
             roster_.strategies[i]->reset(cfg_.seed + 0x9E37U * (i + 1));
         }
+
+        if (cfg_.venue_mode) open_venue(); // after the owners exist: sessions are bound to them
 
         ev_hash_ = EventHasher{};
         time_hash_ = 0xcbf29ce484222325ULL;
@@ -352,6 +379,9 @@ public:
     [[nodiscard]] SimTime now() const noexcept { return sched_.now(); }
     [[nodiscard]] SimTime next_time() const noexcept { return sched_.next_time(); }
     [[nodiscard]] const MatchingEngine& engine() const noexcept { return *engine_; }
+    // The venue in front of the engine, or null in the default engine-only mode.
+    [[nodiscard]] venue::Venue* venue() const noexcept { return venue_.get(); }
+    [[nodiscard]] const std::vector<venue::Command>& venue_log() const noexcept { return venue_log_; }
     [[nodiscard]] InstrumentId instrument() const noexcept { return instr_; }
     [[nodiscard]] const Ledger& ledger() const noexcept { return ledger_; }
     [[nodiscard]] const FairValue& fair_value() const noexcept { return fv_; }
@@ -401,6 +431,12 @@ public:
         else if (key == "session.fee_per_qty") c.fee_per_qty = value;
         else if (key == "fair.step_mean_ns") c.fair_step_mean_ns = value;
         else if (key == "fair.band_ticks") c.fair_band_ticks = value;
+        else if (key == "venue.mode") c.venue_mode = value != 0;
+        else if (key == "venue.max_order_qty") c.venue_limits.max_order_qty = static_cast<Qty>(value);
+        else if (key == "venue.max_order_value") c.venue_limits.max_order_value = value;
+        else if (key == "venue.max_open_orders") c.venue_limits.max_open_orders = static_cast<std::uint32_t>(value);
+        else if (key == "venue.max_messages") c.venue_limits.max_messages = static_cast<std::uint32_t>(value);
+        else if (key == "venue.throttle_window") c.venue_limits.throttle_window = static_cast<std::uint64_t>(value);
         else return false;
         return true;
     }
@@ -416,6 +452,12 @@ public:
         else if (key == "session.fee_per_qty") out = c.fee_per_qty;
         else if (key == "fair.step_mean_ns") out = c.fair_step_mean_ns;
         else if (key == "fair.band_ticks") out = c.fair_band_ticks;
+        else if (key == "venue.mode") out = c.venue_mode ? 1 : 0;
+        else if (key == "venue.max_order_qty") out = static_cast<std::int64_t>(c.venue_limits.max_order_qty);
+        else if (key == "venue.max_order_value") out = c.venue_limits.max_order_value;
+        else if (key == "venue.max_open_orders") out = c.venue_limits.max_open_orders;
+        else if (key == "venue.max_messages") out = c.venue_limits.max_messages;
+        else if (key == "venue.throttle_window") out = static_cast<std::int64_t>(c.venue_limits.throttle_window);
         else return false;
         return true;
     }
@@ -423,6 +465,12 @@ public:
     static constexpr const char* kSessionParamNames =
         "session.seed session.max_requests session.max_time_ns session.stall_limit_ns\n"
         "  session.markout_horizon_ns session.fee_per_qty fair.step_mean_ns fair.band_ticks";
+    // The venue-backed mode's settings. Kept out of kSessionParamNames on purpose: that list is
+    // written into every suite's record, and a run that does not use the venue must not change.
+    // set_param()/get_param() take them (sweep --set=, the arena's --venue flags).
+    static constexpr const char* kVenueParamNames =
+        "venue.mode venue.max_order_qty venue.max_order_value venue.max_open_orders\n"
+        "  venue.max_messages venue.throttle_window";
 
 private:
     struct Delivery {
@@ -590,7 +638,8 @@ private:
         const Price pre_ask = top(Side::Sell);
 
         buf_.clear();
-        engine_->process(req, EventSink(this, &sink_fn));
+        if (venue_) submit_to_venue(w.who, req);
+        else engine_->process(req, EventSink(this, &sink_fn));
         ++stats_.requests;
         last_request_at_ = now;
 
@@ -658,6 +707,55 @@ private:
         ledger_.resolve_due(now, fv_.value());
     }
 
+    // Venue-backed mode. The session's only door to the venue is Venue::submit();
+    // administrative commands (kill, auctions) are never issued from here. The
+    // engine's events reach buf_ through DurableEngine's read-only tap, so the
+    // accounting and hashes read the same ExecEvents as in the default mode. There
+    // are no feed or report callbacks, so nothing re-enters the venue while a
+    // command is active; strategies run later, from the scheduler, never inside it.
+    void open_venue() {
+        venue_ = std::make_unique<venue::Venue>(
+            *engine_, static_cast<std::uint32_t>(roster_.size() == 0 ? 1 : roster_.size()), cfg_.venue_limits, "",
+            venue::Publisher::FeedFn{}, venue::Publisher::ReportFn{});
+        venue_->durable().set_tap(this, &sink_fn);
+        for (std::size_t i = 0; i < parts_.size(); ++i)
+            venue_->bind_owner(static_cast<std::uint32_t>(i), parts_[i].owner);
+    }
+
+    void submit_to_venue(std::size_t who, const OrderRequest& req) {
+        const std::uint64_t seq = ++client_seq_[who];
+        if (venue_log_.size() < cfg_.venue_log_cap) {
+            venue::Command c;
+            c.kind = venue::CmdKind::Order;
+            c.session = static_cast<std::uint32_t>(who);
+            c.client_seq = seq;
+            c.req = req;
+            venue_log_.push_back(c);
+        }
+        const venue::SubmitResult r = venue_->submit(static_cast<std::uint32_t>(who), seq, req);
+        std::uint8_t reason = 0;
+        if (r.status != venue::Status::Applied) {
+            --client_seq_[who]; // nothing was consumed: the number is free again
+            ++stats_.venue_refused;
+            reason = 99;
+        } else if (r.risk != venue::RiskReject::None) {
+            reason = static_cast<std::uint8_t>(venue::kRiskReasonBase + static_cast<std::uint8_t>(r.risk));
+            const auto k = static_cast<std::size_t>(r.risk);
+            if (k < 10) ++stats_.venue_risk_rejects[k];
+        }
+        if (reason == 0) return; // the engine ran; its events are already in buf_
+        ExecEvent e;
+        e.order_id = req.order_id;
+        e.owner = req.owner;
+        e.instr = req.instr;
+        e.qty = req.qty;
+        e.leaves = req.qty;
+        e.side = req.side;
+        e.type = EventType::Rejected;
+        e.reason = reason;
+        buf_.push_back(e);
+    }
+
     // One sample of |mid - V| in ticks, taken when the fundamental moves.
     void sample_gap() {
         const Price b = top(Side::Buy);
@@ -696,6 +794,9 @@ private:
 
     SessionConfig cfg_{};
     std::unique_ptr<MatchingEngine> engine_;
+    std::unique_ptr<venue::Venue> venue_; // after engine_: destroyed first
+    std::vector<std::uint64_t> client_seq_;
+    std::vector<venue::Command> venue_log_;
     InstrumentId instr_ = 0;
     Scheduler sched_;
     FairValue fv_;
