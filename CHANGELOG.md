@@ -8,6 +8,23 @@ Cite a tagged release, never `main` ([`CITATION.cff`](CITATION.cff)).
 
 ## Unreleased
 
+Nothing yet.
+
+## v1.0.1 (2026-12-22)
+
+**The venue, rebuilt.** One command path from submission to the engine ([`docs/VENUE.md`](docs/VENUE.md)):
+a new journal, a standby that can take over from a dead writer (`venuectl --promote`), an optional
+venue mode in the app (`/watch venue`, `/sweep --venue`), and stress tests with their gaps listed
+([`stress/`](stress/README.md)). The pinned lines in `tests/canonical.txt` did not move.
+
+**Before upgrading:** the journal format is new (`PXJRNL02`). A journal written by v1.0.0 is
+refused, not converted.
+
+Fixed, all found by the stress tests while this was being built: two writers creating one journal
+could erase its records; a market order under a price collar could be refused as badly priced; an
+unknown side byte sent straight to the engine corrupted the book; signed overflow on a market order
+at the lowest price; the wire reader could grow without bound.
+
 **Documentation only, on top of the venue work:** the README gains a twelve-step first-hour
 guide with a picture of each screen (`docs/screenshots/`), `docs/VENUE.md` describes the stages
 around the engine, and the engine, app, platform and contributing documents and the glossary
