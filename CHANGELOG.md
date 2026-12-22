@@ -10,7 +10,7 @@ Cite a tagged release, never `main` ([`CITATION.cff`](CITATION.cff)).
 
 Nothing yet.
 
-## v1.0.1 (2026-12-22)
+## v1.1.0 (2026-12-22)
 
 **The venue, rebuilt.** One command path from submission to the engine ([`docs/VENUE.md`](docs/VENUE.md)):
 a new journal, a standby that can take over from a dead writer (`venuectl --promote`), an optional
