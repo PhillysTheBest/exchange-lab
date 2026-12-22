@@ -81,6 +81,7 @@ const char* reject_name(std::uint8_t r) {
         case RejectReason::BookFull: return "book full";
         case RejectReason::UnknownOrder: return "unknown order (or not yours)";
         case RejectReason::WrongPhase: return "not now: an auction takes resting limit orders only, and opens or uncrosses once";
+        case RejectReason::InvalidType: return "invalid request type";
         case RejectReason::None: break;
     }
     return "?";

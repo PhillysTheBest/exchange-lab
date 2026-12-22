@@ -96,6 +96,10 @@ void usage() {
         "  --strategies=SPEC     compose the line-up by name, e.g. maker,rival,informed,noise:2\n"
         "  --set=NAME=VALUE      fix any other field; may be repeated\n"
         "  --null                shorthand for --set=informed.enabled=0\n"
+        "  --venue               shorthand for --set=venue.mode=1: every request goes through the\n"
+        "                        venue (validation, sequencing, risk gate) before the engine, on\n"
+        "                        the same seeds. Settings: --set=venue.max_order_qty=N and the other\n"
+        "                        venue.* fields below. With no limit set the results are identical\n"
         "  --market=NAME         start from a market calibrated from a tape (markets/NAME.cfg;\n"
         "                        docs/DATA.md); --set= still applies on top. sweep_lab only\n"
         "  --csv=PATH            one row per participant per session\n"
@@ -108,10 +112,10 @@ void usage() {
         "NAME+KEY=VALUE, and --param=NAME.KEY or --set=NAME.KEY=VALUE sweeps or fixes one.\n\n"
 #endif
         "participants: %s\n\n"
-        "fields:\n  %s\n  %s\n\n"
+        "fields:\n  %s\n  %s\n  venue (with --venue): %s\n\n"
         "Every number this prints is simulated. The engine's measured latency is in\n"
         "README.md and is unrelated to any reaction delay set here.\n",
-        kStrategyNames, kRosterParamNames, Session::kSessionParamNames);
+        kStrategyNames, kRosterParamNames, Session::kSessionParamNames, Session::kVenueParamNames);
 }
 
 [[nodiscard]] bool parse_i64(std::string_view s, std::int64_t& out) {
@@ -444,6 +448,8 @@ int main(int argc, char** argv) {
                 return 2;
             }
             opt.overrides.emplace_back(std::string(kv.substr(0, eq)), n);
+        } else if (a == "--venue") {
+            opt.overrides.emplace_back("venue.mode", 1);
         } else if (a.starts_with("--market=")) {
             opt.market = std::string(a.substr(9));
         } else {

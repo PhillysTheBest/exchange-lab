@@ -12,7 +12,7 @@
 //                     'H' heartbeat
 //   venue -> client   'A' logon ack  the next client_seq the venue expects, u64
 //                     'R' report     a private report (venue/feed.hpp), 34 bytes
-//                     'N' not taken  client_seq u64, why u8 (venue::Admit)
+//                     'N' not taken  client_seq u64, why u8 (venue::Admit, or 16 + venue::Validity)
 //                     'H' heartbeat
 //
 // The logon ack carries the sequence number the venue expects next, so a
@@ -24,6 +24,7 @@
 #include "px/messages.hpp"
 #include "venue/feed.hpp"
 #include "venue/journal.hpp"
+#include "venue/validate.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -68,6 +69,11 @@ inline void frame_not_taken(std::vector<std::uint8_t>& out, std::uint64_t client
     detail::put(p, why, 1);
     append_frame(out, 'N', b, sizeof(b));
 }
+// 'N' why codes: 0..3 are venue::Admit; a malformed request is 16 + Validity.
+inline constexpr std::uint8_t kWhyInvalidBase = 16;
+[[nodiscard]] constexpr std::uint8_t why_invalid(Validity v) noexcept {
+    return static_cast<std::uint8_t>(kWhyInvalidBase + static_cast<std::uint8_t>(v));
+}
 inline void frame_report(std::vector<std::uint8_t>& out, const Report& r) {
     std::uint8_t b[34], *p = b;
     detail::put(p, r.seq, 8);
@@ -93,6 +99,15 @@ inline void frame_report(std::vector<std::uint8_t>& out, const Report& r) {
     const std::uint8_t* p = f.body.data();
     client_seq = detail::get(p, 8);
     req = detail::decode_request(p);
+    return true;
+}
+// parse_order plus validate_request, so a hostile or damaged frame is told apart
+// from a merely wrong-length one. False: wrong shape (drop the connection).
+// True with `v != Ok`: well-formed frame, malformed request: answer with
+// frame_not_taken(seq, why_invalid(v)) and do not hand it to the venue.
+[[nodiscard]] inline bool parse_order_checked(const Frame& f, std::uint64_t& client_seq, OrderRequest& req, Validity& v) {
+    if (!parse_order(f, client_seq, req)) return false;
+    v = validate_request(req);
     return true;
 }
 [[nodiscard]] inline bool parse_u64(const Frame& f, char type, std::uint64_t& v) {

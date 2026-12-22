@@ -41,14 +41,14 @@ InstrumentId MatchingEngine::add_instrument(std::string_view symbol, Price tick_
 }
 
 void MatchingEngine::process(const OrderRequest& req, EventSink sink) noexcept {
-    if (req.type == ReqType::New) {
-        process_new(req, sink);
-    } else if (req.type == ReqType::Cancel) {
-        process_cancel(req, sink);
-    } else if (req.type == ReqType::Amend) {
-        process_amend(req, sink);
-    } else {
-        process_auction(req, sink);
+    // Every type is named. An unknown value is refused, never taken for an auction request.
+    switch (req.type) {
+    case ReqType::New: process_new(req, sink); break;
+    case ReqType::Cancel: process_cancel(req, sink); break;
+    case ReqType::Amend: process_amend(req, sink); break;
+    case ReqType::OpenAuction:
+    case ReqType::Uncross: process_auction(req, sink); break;
+    default: reject(req, RejectReason::InvalidType, sink); break;
     }
 }
 

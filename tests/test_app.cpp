@@ -188,6 +188,8 @@ void test_argument_vectors() {
     PX_CHECK(!plan("/compare imbalance market=").error.empty());
     PX_CHECK(plan("/compare imbalance seeds=8").error.find("unknown setting") != std::string::npos);
     PX_CHECK(has(plan("/watch imbalance market=demo").run, "--market=demo"));
+    PX_CHECK(has(plan("/watch venue").run, "--venue"));
+    PX_CHECK(has(plan("/watch venue-max-qty=50").run, "--venue-max-qty=50"));
     PX_CHECK((plan("/sweep market=demo --seeds=8").run ==
               std::vector<std::string>{"build/release/sweep_lab", "--market=demo", "--seeds=8"}));
 

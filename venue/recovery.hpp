@@ -112,6 +112,14 @@ public:
         return true;
     }
 
+    // A read-only tap on every event the engine emits, in order, before the sink
+    // sees it. It cannot act and is not called for a snapshot rebuild. The arena's
+    // venue-backed mode uses it to keep its accounting on the engine's own events.
+    void set_tap(void* ctx, EventSink::Fn fn) noexcept {
+        tap_ctx_ = ctx;
+        tap_fn_ = fn;
+    }
+
     [[nodiscard]] std::uint64_t in_seq() const noexcept { return in_seq_; }
     [[nodiscard]] const RestingBook& resting() const noexcept { return book_; }
     [[nodiscard]] MatchingEngine& engine() noexcept { return engine_; }
@@ -133,6 +141,7 @@ private:
             p->self->book_.on_event(e);
             ExecEvent out = e;
             out.seq += p->self->seq_offset_;
+            if (p->self->tap_fn_ != nullptr) p->self->tap_fn_(p->self->tap_ctx_, out);
             p->out(out);
         }));
         book_.end();
@@ -144,6 +153,8 @@ private:
     RestingBook book_;
     std::uint64_t in_seq_ = 0;
     SeqNum seq_offset_ = 0;
+    void* tap_ctx_ = nullptr;
+    EventSink::Fn tap_fn_ = nullptr;
 };
 
 } // namespace px::venue

@@ -92,7 +92,7 @@ LIB_DBG := $(LIB_SRC:%.cpp=$(DOBJ)/%.o)
 LIB_REL := $(LIB_SRC:%.cpp=$(ROBJ)/%.o)
 
 TESTS   := test_containers test_spsc_ring test_engine fuzz_vs_reference test_alloc_audit test_determinism \
-           test_arena test_app test_data test_venue
+           test_arena test_app test_data test_venue test_venue_input test_venue_journal test_venue_risk test_venue_regress test_venue_crash test_arena_venue test_venue_throttle_restart
 BENCHES := bench_engine bench_ring bench_matching_latency
 
 TEST_BINS  := $(TESTS:%=$(DBG)/%$(EXE))
@@ -275,6 +275,10 @@ controls: $(REL)/controls$(EXE)
 # pausing silently (a pull or a commit changes the build info, which rebuilds suite_lab).
 announce = $(if $(ANNOUNCE),@echo "  $(1) $(2)")
 
+# The crash-window test needs the venue's test-only interruption point (venue/venue.hpp,
+# PX_TEST_HOOKS). Only this one object is built with it; no release build ever defines it.
+$(DOBJ)/tests/test_venue_crash.o: DEBUG_FLAGS += -DPX_TEST_HOOKS
+
 $(DOBJ)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXSTD) $(WARN) $(INCLUDES) $(DEBUG_FLAGS) $(DEPFLAGS) -c $< -o $@
@@ -303,6 +307,19 @@ $(REL)/netdemo$(EXE): $(ROBJ)/tools/netdemo.o $(LIB_REL)
 	$(CXX) $(RELEASE_FLAGS) $^ -o $@ $(LDLIBS)
 netdemo test-net: $(REL)/netdemo$(EXE)
 	./$<
+
+# The offline venue driver (tools/venuectl.cpp): the whole venue with a journal and no
+# socket, for the two-process restart demonstration (docs/VENUE.md). POSIX only.
+VENUECTL_BIN := $(REL)/venuectl$(EXE)
+.PHONY: venuectl test-venuectl
+$(VENUECTL_BIN): $(ROBJ)/tools/venuectl.o $(LIB_REL)
+	$(call announce,linking,$@)
+	$(CXX) $(RELEASE_FLAGS) $^ -o $@ $(LDLIBS)
+venuectl: $(VENUECTL_BIN)
+test-venuectl: $(VENUECTL_BIN)
+	sh tools/venuectl_demo.sh ./$<
+	sh tools/standby_demo.sh ./$<
+	sh tools/takeover_demo.sh ./$<
 
 $(ARENA_BINS): $(REL)/%$(EXE): $(ROBJ)/arena/%.o $(LIB_REL)
 	$(call announce,linking,$@)
