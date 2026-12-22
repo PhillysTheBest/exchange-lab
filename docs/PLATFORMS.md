@@ -160,7 +160,7 @@ two; the third happens there too.
 ([`VENUE.md`](VENUE.md)). It uses POSIX sockets, so it runs on Linux and macOS. On Windows it
 prints a notice and exits 0. The journal's single-writer lock is `flock` on Linux and macOS and
 `LockFileEx` on Windows; `venuectl` and its three demo scripts (`make test-venuectl`) run on all
-three in CI, and the Windows step is allowed to fail until its first result has been read
+three in CI, through MSYS2's shell on Windows
 ([`VENUE.md`](VENUE.md), "Platform boundary"). The crash and throttle-restart tests use
 processes, signals and pipes and print SKIP on Windows. It is not part of `make all` or the canonical record.
 

@@ -295,13 +295,12 @@ on Windows, on one byte far beyond the end of the file so a standby can still re
 | Piece | Linux | macOS | Windows |
 |---|---|---|---|
 | Journal, venue, standby, takeover (library) | tested every push | tested every push | written, compiled by CI; run by `test_venue*` |
-| `venuectl` and the three demo scripts (`make test-venuectl`) | tested every push | tested every push | run by CI in a step that is allowed to fail until its first result is read |
+| `venuectl` and the three demo scripts (`make test-venuectl`) | tested every push | tested every push | tested every push, through MSYS2's shell |
 | `test_venue_crash`, `test_venue_throttle_restart` (real processes, signals, pipes) | run | run | print SKIP |
 | `make test-net` (loopback sockets) | run | run | prints that it needs POSIX and exits 0 |
 
-The Windows lock and the demo scripts were written without a Windows machine to run them on:
-treat Windows as unverified for the journal until the CI step has gone green, and do not rely on
-it for a journal you care about before then. Nothing here claims power-loss durability on any
+On Windows the kill-inside-the-crash-window and throttle-across-a-restart tests do not run, so
+those two results are Linux and macOS results. Nothing here claims power-loss durability on any
 platform.
 
 ## The arena through the venue (venue mode)

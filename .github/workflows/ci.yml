@@ -43,7 +43,7 @@ jobs:
           make -j4 build/release/bench_engine build/release/bench_ring build/release/bench_matching_latency
           timeout 300 build/release/bench_engine > /dev/null
           timeout 300 build/release/bench_ring > /dev/null
-          timeout 300 build/release/bench_matching_latency --orders=20000 > /dev/null
+          timeout 300 sh tools/bench_starts.sh build/release/bench_matching_latency --orders=20000
       - name: sanitizers
         run: make -j4 BUILD=build-asan SAN='-fsanitize=address,undefined -fno-sanitize-recover=all' test
       - if: always()
@@ -90,10 +90,7 @@ jobs:
           mingw32-make test-lab
           mingw32-make test-app
           mingw32-make test-data
-      # The venue's journal lock, standby and takeover demos have never run on Windows before this
-      # step. It is allowed to fail, and it shows up red, until someone has read the first result.
-      - name: venue demos with real processes (first Windows run)
-        continue-on-error: true
+      - name: venue demos with real processes
         run: mingw32-make test-venuectl
       - run: mingw32-make memmove-check
       - run: mingw32-make canonical
@@ -102,7 +99,7 @@ jobs:
           mingw32-make -j4 build/release/bench_engine.exe build/release/bench_ring.exe build/release/bench_matching_latency.exe
           timeout 300 build/release/bench_engine.exe > /dev/null
           timeout 300 build/release/bench_ring.exe > /dev/null
-          timeout 300 build/release/bench_matching_latency.exe --orders=20000 > /dev/null
+          timeout 300 sh tools/bench_starts.sh build/release/bench_matching_latency.exe --orders=20000
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -129,7 +126,7 @@ jobs:
           make -j3 build/release/bench_engine build/release/bench_ring build/release/bench_matching_latency
           build/release/bench_engine > /dev/null
           build/release/bench_ring > /dev/null
-          build/release/bench_matching_latency --orders=20000 > /dev/null
+          sh tools/bench_starts.sh build/release/bench_matching_latency --orders=20000
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -7,20 +7,24 @@ has() { grep -q -- "$1" "$D/out"; }
 poll() { printf 'poll\nshow\n' | "$B" --follow "$1" >"$D/out" 2>"$D/err"; echo $?; }
 LOAD='order 0 1 new 1 1 sell limit 100 140\norder 0 2 new 2 2 buy limit 100 10\norder 0 3 new 2 3 buy limit 100 5\n'
 
+# The live writer is fed through an ordinary pipe, one step at a time: `step N` releases the
+# file $D/N. Not a FIFO: a native Windows program cannot read an MSYS2 one.
+feed() { for s in "$@"; do while [ -d "$D" ] && [ ! -e "$D/$s" ]; do sleep 0.1; done; cat "$D/$s" 2>/dev/null; done; }
+step() { cat >"$D/$1.tmp"; mv "$D/$1.tmp" "$D/$1"; }
+
 # 1. catch-up while the writer is alive and holds the file
-mkfifo "$D/in"; "$B" --journal "$J" <"$D/in" >"$D/wout" & W=$!
-exec 3>"$D/in"
-printf 'order 0 1 new 1 1 sell limit 100 140\norder 0 2 new 2 2 buy limit 100 10\n' >&3
+feed s1 s2 end | "$B" --journal "$J" >"$D/wout" & W=$!
+printf 'order 0 1 new 1 1 sell limit 100 140\norder 0 2 new 2 2 buy limit 100 10\n' | step s1
 i=0; while [ $i -lt 50 ] && ! grep -q 'c2 applied' "$D/wout" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 kill -0 $W 2>/dev/null; ok $? "writer process is still alive and holds the journal"
 rc=$(poll "$J"); [ "$rc" = 0 ]; ok $? "follower exits 0 while the writer is live"
 has 'poll: Ok applied=2 in_seq=2'; ok $? "follower caught up to the 2 committed commands"
 has 'ask 100.0000 qty=130'; ok $? "follower shows 130 resting (10 filled once)"
-printf 'order 0 3 new 2 3 buy limit 100 5\n' >&3
+printf 'order 0 3 new 2 3 buy limit 100 5\n' | step s2
 i=0; while [ $i -lt 50 ] && ! grep -q 'c3 applied' "$D/wout" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 printf 'poll\nshow\npoll\n' | "$B" --follow "$J" >"$D/out"
 has 'poll: Ok applied=3 in_seq=3'; ok $? "a later poll sees the third command"
-exec 3>&-; wait $W; ok $? "writer exits normally (the follower never took its lock)"
+: | step end; wait $W; ok $? "writer exits normally (the follower never took its lock)"
 FULL=$(wc -c <"$J")
 
 # 2. incomplete final record: waits, bytes unchanged
