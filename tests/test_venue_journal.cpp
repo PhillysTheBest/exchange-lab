@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -19,9 +20,10 @@ constexpr std::uint64_t kCfg = 0xC0FFEEull;
 
 std::string tmp_path(const char* tag) {
     static int n = 0;
-    const char* d = std::getenv("TMPDIR");
-    return std::string(d ? d : "/tmp") + "/px_j2_" + tag + "_" + std::to_string(n++) + "_" +
-           std::to_string(reinterpret_cast<std::uintptr_t>(&n) & 0xffff) + ".bin";
+    // temp_directory_path(), not "/tmp": a native Windows program cannot open an MSYS-style /tmp path.
+    const std::string name = std::string("px_j2_") + tag + "_" + std::to_string(n++) + "_" +
+                             std::to_string(reinterpret_cast<std::uintptr_t>(&n) & 0xffff) + ".bin";
+    return (std::filesystem::temp_directory_path() / name).string();
 }
 std::vector<std::uint8_t> slurp(const std::string& p) {
     std::ifstream f(p, std::ios::binary);
