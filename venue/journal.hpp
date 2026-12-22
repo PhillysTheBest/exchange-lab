@@ -39,8 +39,17 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef NOGDI
+#define NOGDI // wingdi.h defines ERROR, which other headers use as a name
+#endif
+#ifndef NOUSER
+#define NOUSER
+#endif
 #include <io.h>
 #include <windows.h>
+// windows.h defines `near` and `far` as empty macros; the rest of the project uses them as names.
+#undef near
+#undef far
 #endif
 
 namespace px::venue {
