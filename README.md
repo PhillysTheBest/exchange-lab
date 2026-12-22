@@ -372,6 +372,7 @@ demonstration, which never leaves `127.0.0.1` and produces no evidence.
 | `arena/` | the simulated market, its strategies, the runner, the controls and the viewer |
 | `marketdata/` | your own data: the tape, the importers, calibration and replay |
 | `examples/` | a complete strategy of your own to copy, a frozen learned model, and made-up data files to import |
+| `stress/` | the fuzzer, the 32-thread contention test and the scaling benchmarks ([stress/README.md](stress/README.md)) |
 | `tests/`, `bench/`, `results/` | tests, benchmarks, and the committed evidence behind every number |
 | `docs/` | [`LEARN`](docs/LEARN.md), [`CODING-AGENT`](docs/CODING-AGENT.md), [`APP`](docs/APP.md), [`ARENA`](docs/ARENA.md), [`RESULTS`](docs/RESULTS.md), [`RUNNER`](docs/RUNNER.md), [`REPORT`](docs/REPORT.md), [`CONTROLS`](docs/CONTROLS.md), [`REPRODUCE`](docs/REPRODUCE.md), [`DATA`](docs/DATA.md), [`ENGINE`](docs/ENGINE.md), [`VENUE`](docs/VENUE.md), [`PLATFORMS`](docs/PLATFORMS.md) |
 

@@ -12,6 +12,8 @@
 #   make data FILE=path [OPTS='name=x ...']   bring a market data file in as a tape (docs/DATA.md)
 #   make test-data the ingest program's command line, run against the samples in examples/data/
 #   make all      test, then build the benchmarks and the REPL
+#   make stress   fuzzing, 32-thread contention and scaling benchmarks (stress/README.md); needs
+#                 clang and Google Benchmark, which nothing else here does. Linux
 #   make clean
 #
 # Every object is compiled with -MMD -MP, so editing a header rebuilds exactly
@@ -929,3 +931,49 @@ clean:
 	rm -rf $(BUILD)
 
 -include $(wildcard $(DOBJ)/*/*.d $(ROBJ)/*/*.d $(DOBJ)/*/*/*.d $(ROBJ)/*/*/*.d $(LOBJ)/*/*.d)
+
+# ---- stress/ (stress/README.md) ---------------------------------------------
+# Not part of `make all` or `make test`: it needs clang's fuzzer runtime and Google Benchmark.
+# Every program is compiled in one line from source, so these are also the lines to copy.
+STRESS_CLANG   ?= clang++
+STRESS_THREADS ?= 32
+STRESS_SCALE   ?= 1
+FUZZ_SECONDS   ?= 60
+FUZZ_JOBS      ?= 2
+SCALE_FILTER   ?= .
+STRESS_OUT     := $(BUILD)/stress
+STRESS_FLAGS   := $(CXXSTD) $(WARN) $(INCLUDES) -g -O1 -DPX_DEBUG=1 $(STDLIB_CHECKS) -fno-omit-frame-pointer
+STRESS_DEPS    := $(LIB_SRC) $(wildcard include/px/*.hpp venue/*.hpp stress/*.hpp)
+ASAN_UBSAN     := -fsanitize=address,undefined -fno-sanitize-recover=all
+
+.PHONY: stress stress-asan stress-tsan fuzz bench-scale
+stress: stress-asan stress-tsan fuzz bench-scale
+
+$(STRESS_OUT)/threads-asan: stress/stress_threads.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(STRESS_FLAGS) $(ASAN_UBSAN) $< $(LIB_SRC) -o $@ -pthread
+$(STRESS_OUT)/threads-tsan: stress/stress_threads.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(STRESS_FLAGS) -fsanitize=thread $< $(LIB_SRC) -o $@ -pthread
+$(STRESS_OUT)/fuzz_venue: stress/fuzz_venue.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(STRESS_CLANG) $(STRESS_FLAGS) -fsanitize=fuzzer $(ASAN_UBSAN) $< $(LIB_SRC) -o $@
+$(STRESS_OUT)/bench_scale: stress/bench_scale.cpp $(STRESS_DEPS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXSTD) $(WARN) $(INCLUDES) $(RELEASE_FLAGS) $< $(LIB_SRC) -o $@ -lbenchmark -pthread
+
+stress-asan: $(STRESS_OUT)/threads-asan
+	UBSAN_OPTIONS=print_stacktrace=1 $< $(STRESS_THREADS) $(STRESS_SCALE)
+stress-tsan: $(STRESS_OUT)/threads-tsan
+	TSAN_OPTIONS=halt_on_error=1 $< $(STRESS_THREADS) $(STRESS_SCALE)
+# The corpus is kept between runs. An input that fails is written to $(STRESS_OUT)/crash-*;
+# run the program on that one file to replay it.
+fuzz: $(STRESS_OUT)/fuzz_venue
+	@mkdir -p $(STRESS_OUT)/corpus
+	cd $(STRESS_OUT) && UBSAN_OPTIONS=print_stacktrace=1 ./fuzz_venue -max_total_time=$(FUZZ_SECONDS) -max_len=4096 \
+	    -jobs=$(FUZZ_JOBS) -workers=$(FUZZ_JOBS) corpus > fuzz.txt 2>&1 || { tail -n 60 fuzz-*.log; exit 1; }
+	@tail -qn 1 $(STRESS_OUT)/fuzz-*.log
+bench-scale: $(STRESS_OUT)/bench_scale
+	$< --benchmark_filter='$(SCALE_FILTER)' --benchmark_counters_tabular=true \
+	    --benchmark_out=$(STRESS_OUT)/scale.json --benchmark_out_format=json
+	@! grep -B12 error_occurred $(STRESS_OUT)/scale.json # a row that ended in the wrong state

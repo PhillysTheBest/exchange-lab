@@ -51,7 +51,9 @@ public:
         switch (cmd.kind) {
         case CmdKind::Order: {
             OrderRequest req = cmd.req; // the gate may rewrite it
-            out.risk = risk_.check(in_seq, req, durable_.resting());
+            const MatchingEngine& engine = durable_.engine();
+            const Price tick = req.instr < engine.instrument_count() ? engine.tick_size(req.instr) : 1;
+            out.risk = risk_.check(in_seq, req, durable_.resting(), tick);
             if (out.risk != RiskReject::None) {
                 if (!replay && report_) {
                     Report rep;

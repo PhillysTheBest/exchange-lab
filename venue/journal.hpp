@@ -384,10 +384,11 @@ public:
         JournalV2 j;
         history_out.clear();
         std::FILE* f = std::fopen(path.c_str(), "r+b");
-        bool fresh = false;
         if (f == nullptr) {
-            f = std::fopen(path.c_str(), "w+b");
-            fresh = true;
+            // Create it with a mode that never truncates. The lock is not held yet, so another
+            // writer may have created the file, locked it and committed records since the line above.
+            if (std::FILE* created = std::fopen(path.c_str(), "ab")) std::fclose(created);
+            f = std::fopen(path.c_str(), "r+b");
         }
         if (f == nullptr) return j.fail(OpenStatus::IoError, 0, 0);
         j.f_ = f;
@@ -434,7 +435,7 @@ public:
             if (std::fwrite(h, 1, sizeof(h), f) != sizeof(h) || std::fflush(f) != 0)
                 return j.fail(OpenStatus::IoError, 0, 0, true);
             j.good_bytes_ = j.fail_offset_ = kJournalHeaderBytesV2;
-            j.status_ = (fresh || buf.empty()) ? OpenStatus::Created : OpenStatus::RepairedTail;
+            j.status_ = buf.empty() ? OpenStatus::Created : OpenStatus::RepairedTail;
         } else if (s.torn_tail) {
             if (!j.truncate_to(s.good_bytes)) return j.fail(OpenStatus::IoError, s.good_bytes, s.fail_offset, true);
             j.status_ = OpenStatus::RepairedTail;

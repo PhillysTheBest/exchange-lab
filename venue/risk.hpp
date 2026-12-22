@@ -41,6 +41,7 @@
 #include "px/messages.hpp"
 #include "venue/book_state.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
@@ -89,7 +90,8 @@ public:
 
     // May rewrite `req` (a market order under a collar). `resting` is the
     // venue's list of what rests, for the open-order cap.
-    [[nodiscard]] RiskReject check(std::uint64_t in_seq, OrderRequest& req, const RestingBook& resting) {
+    // `tick` is the instrument's: a rewritten price has to be one the engine will take.
+    [[nodiscard]] RiskReject check(std::uint64_t in_seq, OrderRequest& req, const RestingBook& resting, Price tick = 1) {
         switch (req.type) {
         case ReqType::OpenAuction:
         case ReqType::Uncross:
@@ -122,7 +124,7 @@ public:
             if (bounded) {
                 req.ord = OrdType::Limit; // protection: trade no further than the collar
                 req.tif = Tif::IOC;
-                req.price = req.side == Side::Buy ? hi : lo;
+                req.price = protection_price(req.side, lo, hi, tick);
                 value_price = hi; // see the header: a sell's proceeds are not bounded by lo
             } else if (lim_.max_order_value != 0) {
                 return RiskReject::NoPriceBound;
@@ -164,6 +166,17 @@ public:
     }
 
 private:
+    // The furthest price inside the collar that an order may carry: on the tick and within
+    // [tick, kMaxPrice]. The raw bound is often neither (a collar that is not a whole number of
+    // ticks, or a last trade closer to zero than the collar), and the engine would refuse it.
+    static Price protection_price(Side side, Price lo, Price hi, Price tick) noexcept {
+        if (side == Side::Buy) {
+            hi = std::clamp(hi, tick, kMaxPrice);
+            return hi - hi % tick;
+        }
+        lo = std::clamp(lo, tick, kMaxPrice);
+        return lo % tick == 0 ? lo : lo + (tick - lo % tick);
+    }
     // price * qty > cap, without wrapping (portable: no 128-bit type).
     static bool value_exceeds(Price price, Qty qty, std::int64_t cap) noexcept {
         if (price <= 0 || qty == 0) return false;

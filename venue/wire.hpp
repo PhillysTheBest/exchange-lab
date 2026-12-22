@@ -132,7 +132,16 @@ inline void frame_report(std::vector<std::uint8_t>& out, const Report& r) {
 // Turns a byte stream back into messages, however the bytes were split.
 class FrameReader {
 public:
-    void feed(const std::uint8_t* data, std::size_t n) { buf_.insert(buf_.end(), data, data + n); }
+    void feed(const std::uint8_t* data, std::size_t n) {
+        if (broken_) return; // nothing after this point will ever be read
+        // Drop the consumed bytes once they are at least half the buffer. next() only empties it
+        // when a read ends exactly on a message, and a peer can make sure that none ever does.
+        if (at_ > 0 && at_ >= buf_.size() - at_) {
+            buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(at_));
+            at_ = 0;
+        }
+        buf_.insert(buf_.end(), data, data + n);
+    }
 
     // True and fills `f` if a whole message is waiting. `broken()` turns true,
     // for good, on a length no message can have: the stream cannot be trusted

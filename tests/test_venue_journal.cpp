@@ -4,12 +4,14 @@
 #include "venue/journal.hpp"
 #include "venue/venue.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace px;
@@ -330,6 +332,38 @@ void test_standby_matches_writer() {
     std::remove(p.c_str());
     std::remove(q.c_str());
 }
+
+// Found by stress/stress_threads.cpp: openers racing to create one journal. The loser used to
+// truncate the file before it asked for the lock, which wiped what the winner had committed.
+void test_creation_race_keeps_the_winners_records() {
+    bool kept = true;
+    int owned = 0;
+    for (int round = 0; round < 200; ++round) {
+        const std::string p = tmp_path("race");
+        std::atomic<int> ready{0};
+        std::atomic<std::uint64_t> committed{0};
+        std::atomic<int> owners{0};
+        std::vector<std::thread> t;
+        for (int w = 0; w < 4; ++w) {
+            t.emplace_back([&] {
+                ready.fetch_add(1);
+                while (ready.load() < 4) std::this_thread::yield();
+                std::vector<JournalEntry> h;
+                JournalV2 j = JournalV2::open_exclusive(p, kCfg, h);
+                if (!j.writable()) return;
+                owners.fetch_add(1);
+                if (j.append(j.last_in_seq() + 1, kill_cmd(1)) == AppendResult::Committed) committed.fetch_add(1);
+            });
+        }
+        for (std::thread& x : t) x.join();
+        std::vector<JournalEntry> h;
+        kept &= JournalV2::open_exclusive(p, kCfg, h).writable() && h.size() == committed.load();
+        owned += owners.load() > 0;
+        std::remove(p.c_str());
+    }
+    PX_CHECK(kept);
+    PX_CHECK(owned == 200); // somebody always gets it
+}
 } // namespace
 
 int main() {
@@ -342,5 +376,6 @@ int main() {
     test_follower();
     test_v1_v2_isolated();
     test_standby_matches_writer();
+    test_creation_race_keeps_the_winners_records();
     PX_TEST_REPORT_AND_RETURN();
 }

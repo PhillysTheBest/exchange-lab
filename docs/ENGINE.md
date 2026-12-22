@@ -269,7 +269,7 @@ design.
     ladders are compared periodically.
   - Coverage of those paths is asserted, not assumed. A planted one-character crossing
     bug is caught at command 24.
-- **Scenario tests** ([test_engine.cpp](../tests/test_engine.cpp)): 213 hand-checked checks
+- **Scenario tests** ([test_engine.cpp](../tests/test_engine.cpp)): 233 hand-checked checks
   covering priority, partial fills, market and IOC remainders, cancels, duplicate ids
   rejected before trading, tick validation, `BookFull`, self-trade prevention,
   instrument isolation and ordering. A full `check_invariants()` runs after every

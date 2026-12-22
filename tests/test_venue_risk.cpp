@@ -298,9 +298,36 @@ void test_replay_is_silent_and_reentry_refused() {
     PX_CHECK(was_busy && refused && eng.resting_orders() == 1 && !tr.in_apply());
 }
 
+
+// A market order under a collar becomes a limit at last +/- collar. That bound can be off the
+// tick, below zero or above the highest legal price, and the engine refused all three, so a
+// valid market order, a sale in a falling market above all, could not trade.
+void test_collared_market_order_always_has_a_legal_price() {
+    constexpr Price tick = 100;
+    constexpr Price top = kMaxPrice - kMaxPrice % tick;
+    const struct { Price last, collar, want; Side side; } cases[] = {
+        {1000, 100, 1100, Side::Buy},  {1000, 150, 1100, Side::Buy},  {1000, 150, 900, Side::Sell},
+        {1000, 1000, 100, Side::Sell}, {1000, 5000, 100, Side::Sell}, {top, 500, top, Side::Buy},
+        {1000, 50, 1000, Side::Buy},   {1000, 50, 1000, Side::Sell},
+    };
+    for (const auto& k : cases) {
+        RiskLimits lim;
+        lim.collar = k.collar;
+        RiskGate gate(lim);
+        ExecEvent t;
+        t.type = EventType::Trade;
+        t.instr = 0;
+        t.price = k.last;
+        gate.on_event(t);
+        OrderRequest r = market_order(1, 0, 1, k.side, 5);
+        PX_CHECK(gate.check(1, r, RestingBook{}, tick) == RiskReject::None);
+        PX_CHECK(r.ord == OrdType::Limit && r.price == k.want);
+    }
+}
 } // namespace
 
 int main() {
+    test_collared_market_order_always_has_a_legal_price();
     test_every_split();
     test_market_cap_policy();
     test_arithmetic_does_not_wrap();

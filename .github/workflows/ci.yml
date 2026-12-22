@@ -1,5 +1,6 @@
 # docs/PLATFORMS.md explains what this checks and why. Every job builds from source with the
-# runner's compiler and nothing else (the project has no third-party libraries),
+# runner's compiler and nothing else (the project has no third-party libraries; only the
+# `stress` job installs tools of its own),
 # and every job that can writes its canonical record, which the last job compares
 # line by line with tests/canonical.txt.
 #
@@ -51,6 +52,29 @@ jobs:
         with:
           name: canonical-linux-gcc
           path: build/canonical.txt
+          if-no-files-found: ignore
+
+  # stress/README.md. The one job that installs anything: clang's fuzzer runtime and Google
+  # Benchmark. Benchmark timings are not read here; a row that ends in the wrong state fails.
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-rt-18-dev libbenchmark-dev
+      - name: 32 threads under ThreadSanitizer
+        run: make stress-tsan
+      - name: 64 threads under AddressSanitizer and UndefinedBehaviorSanitizer
+        run: make stress-asan STRESS_THREADS=64
+      - name: fuzz for two minutes
+        run: make fuzz STRESS_CLANG=clang++-18 FUZZ_SECONDS=120 FUZZ_JOBS=4
+      - name: scaling benchmarks, to 100,000 elements
+        run: make bench-scale SCALE_FILTER='/(10|100|1000|10000|100000)/'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: build/stress/crash-*
           if-no-files-found: ignore
 
   linux-clang-libcxx:
